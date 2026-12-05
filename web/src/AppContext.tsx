@@ -34,6 +34,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const tRef = useRef(t)
   const sessionGeneration = useRef(0)
   const partialGeneration = useRef(0)
+  const savedOrSaving = useRef<{ id: string } | undefined>(undefined)
   stateRef.current = recordingState
   tRef.current = t
 
@@ -122,8 +123,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     async saveCurrentResult() {
       if (recordingState.kind !== 'result') return false
-      try { await repository.add(recordingState.result.inputText, recordingState.result.score); await loadHistory(); return true }
-      catch { setPersistenceError(t('error.persistence.save')); return false }
+      const result = recordingState.result
+      if (savedOrSaving.current?.id === result.id) return false
+      const attempt = { id: result.id }
+      savedOrSaving.current = attempt
+      try {
+        await repository.add(result.inputText, result.score)
+        await loadHistory()
+        return true
+      } catch {
+        if (savedOrSaving.current === attempt) savedOrSaving.current = undefined
+        setPersistenceError(t('error.persistence.save'))
+        return false
+      }
     },
     async deleteHistory(id) {
       try { await repository.delete(id); await loadHistory() }

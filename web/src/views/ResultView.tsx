@@ -20,6 +20,7 @@ export function ResultView({ result, onDismiss }: { result: EvaluationResult; on
   const { saveCurrentResult } = useApp()
   const [shownStars, setShownStars] = useState(0)
   const [saved, setSaved] = useState(false)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     const timers = Array.from({ length: result.score }, (_, index) => window.setTimeout(() => setShownStars(index + 1), (index + 1) * 120))
@@ -27,9 +28,12 @@ export function ResultView({ result, onDismiss }: { result: EvaluationResult; on
   }, [result.score])
 
   async function save() {
-    if (await saveCurrentResult()) {
-      setSaved(true)
-      window.setTimeout(() => setSaved(false), 1500)
+    if (saving || saved) return
+    setSaving(true)
+    try {
+      if (await saveCurrentResult()) setSaved(true)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -51,7 +55,7 @@ export function ResultView({ result, onDismiss }: { result: EvaluationResult; on
           {result.similarEntries.map(({ entry }, index) => <SimilarCard key={`${entry.word}-${index}`} entry={entry} />)}
         </section>}
         <div className="result-actions">
-          <button className={`manga-button primary ${saved ? 'saved' : ''}`} onClick={() => void save()}><BookmarkIcon />{saved ? t('result.saved') : t('result.save')}</button>
+          <button className={`manga-button primary ${saved ? 'saved' : ''}`} disabled={saving || saved} onClick={() => void save()}><BookmarkIcon />{saved ? t('result.saved') : t('result.save')}</button>
           <button className="manga-button secondary" onClick={onDismiss}>{t('result.again')}</button>
         </div>
       </div>
