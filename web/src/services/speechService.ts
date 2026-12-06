@@ -2,6 +2,9 @@ import type { SpeechCallbacks } from '../types'
 import { SpeechServiceError } from '../types'
 
 const MAX_SECONDS = 10
+const FINALIZE_TIMEOUT_MS = 1500
+
+type Termination = 'none' | 'stop' | 'abort'
 
 export function isIOS(): boolean {
   return /iPad|iPhone|iPod/u.test(navigator.userAgent)
@@ -60,6 +63,7 @@ export class WebSpeechService {
     this.stopping = false
 
     recognition.onresult = (event) => {
+      if (this.finished) return
       let combined = ''
       let allFinal = true
       for (let index = 0; index < event.results.length; index += 1) {
@@ -72,8 +76,10 @@ export class WebSpeechService {
     }
     recognition.onerror = (event) => {
       if (this.finished || (this.stopping && event.error === 'aborted')) return
-      if (event.error === 'no-speech') this.cancel()
-      else if (isIOSStandalone() && (event.error === 'service-not-allowed' || event.error === 'aborted')) {
+      if (event.error === 'no-speech') {
+        if (this.stopping) this.finalizeWithPartial('none')
+        else this.cancel()
+      } else if (isIOSStandalone() && (event.error === 'service-not-allowed' || event.error === 'aborted')) {
         this.fail(new SpeechServiceError('standalone-unsupported', event.message))
       } else if (event.error === 'not-allowed') {
         this.fail(new SpeechServiceError('permission-denied', event.message))
@@ -89,13 +95,14 @@ export class WebSpeechService {
     }
     recognition.onend = () => {
       if (this.finished) return
-      if (this.latestText) this.finish(this.latestText)
-      else this.cancel()
+      this.finalizeWithPartial('none')
     }
 
     try {
       recognition.start()
-      this.timeout = window.setTimeout(() => this.stop(), MAX_SECONDS * 1000)
+      if (this.recognition === recognition && !this.finished) {
+        this.timeout = window.setTimeout(() => this.stop(), MAX_SECONDS * 1000)
+      }
     } catch (error) {
       this.clear()
       throw new SpeechServiceError('unavailable', error instanceof Error ? error.message : undefined)
@@ -103,41 +110,53 @@ export class WebSpeechService {
   }
 
   stop(): void {
-    if (!this.recognition || this.finished) return
+    const recognition = this.recognition
+    if (!recognition || this.finished || this.stopping) return
     this.stopping = true
-    if (this.latestText) this.finish(this.latestText)
-    else this.recognition.stop()
+    this.clearTimer()
+    // stop() requests a final result. Keep listening briefly, but never leave the UI waiting indefinitely.
+    this.timeout = window.setTimeout(() => this.finalizeWithPartial('abort'), FINALIZE_TIMEOUT_MS)
+    try {
+      recognition.stop()
+    } catch {
+      this.finalizeWithPartial('abort')
+    }
   }
 
   abort(): void {
     this.generation += 1
-    if (this.recognition && !this.finished) {
-      this.finished = true
-      this.recognition.abort()
-    }
-    this.clear()
+    this.settle(() => {}, 'abort')
   }
 
-  private finish(text: string): void {
-    if (this.finished) return
-    this.finished = true
-    this.clearTimer()
-    this.recognition?.stop()
-    this.callbacks.onFinal(text)
+  private finalizeWithPartial(termination: Termination): void {
+    if (this.latestText) this.finish(this.latestText, termination)
+    else this.cancel(termination)
   }
 
-  private cancel(): void {
-    if (this.finished) return
-    this.finished = true
-    this.clear()
-    this.callbacks.onCancelled()
+  private finish(text: string, termination: Termination = this.stopping ? 'none' : 'stop'): void {
+    this.settle(() => this.callbacks.onFinal(text), termination)
+  }
+
+  private cancel(termination: Termination = 'none'): void {
+    this.settle(() => this.callbacks.onCancelled(), termination)
   }
 
   private fail(error: SpeechServiceError): void {
+    this.settle(() => this.callbacks.onError(error))
+  }
+
+  private settle(deliver: () => void, termination: Termination = 'none'): void {
     if (this.finished) return
     this.finished = true
+    const recognition = this.recognition
     this.clear()
-    this.callbacks.onError(error)
+    try {
+      if (termination === 'abort') recognition?.abort()
+      if (termination === 'stop') recognition?.stop()
+    } catch {
+      // The browser can close the recognizer before we do. Still deliver the outcome.
+    }
+    deliver()
   }
 
   private clearTimer(): void {

@@ -8,9 +8,11 @@ class FakeRecognition extends EventTarget implements BrowserSpeechRecognition {
   onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null = null
   onend: (() => void) | null = null
   constructor() { super(); FakeRecognition.latest = this }
+  deferEnd = false
   start() {}
-  stop() { this.onend?.() }
-  abort() {}
+  stop = vi.fn(() => { if (!this.deferEnd) this.onend?.() })
+  abort = vi.fn()
+  end() { this.onend?.() }
   result(text: string, isFinal: boolean) {
     this.onresult?.({ results: { 0: { 0: { transcript: text, confidence: 1 }, isFinal, length: 1 }, length: 1 }, resultIndex: 0 } as unknown as BrowserSpeechRecognitionEvent)
   }
@@ -22,17 +24,68 @@ class FakeRecognition extends EventTarget implements BrowserSpeechRecognition {
 describe('WebSpeechService', () => {
   afterEach(() => { vi.useRealTimers(); delete window.SpeechRecognition; FakeRecognition.latest = undefined })
 
-  it('delivers partial and final text once', async () => {
+  it('uses a final result delivered after stopping instead of an earlier partial', async () => {
     window.SpeechRecognition = FakeRecognition
     const onPartial = vi.fn(), onFinal = vi.fn()
     const service = new WebSpeechService({ onPartial, onFinal, onCancelled: vi.fn(), onError: vi.fn() })
     await service.start()
-    FakeRecognition.latest?.result('ふわふわ', false)
+    const recognition = FakeRecognition.latest!
+    recognition.deferEnd = true
+    recognition.result('ふわ', false)
     service.stop()
-    FakeRecognition.latest?.result('ignored', true)
-    expect(onPartial).toHaveBeenCalledWith('ふわふわ')
-    expect(onFinal).toHaveBeenCalledOnce()
-    expect(onFinal).toHaveBeenCalledWith('ふわふわ')
+    expect(onFinal).not.toHaveBeenCalled()
+    recognition.result('ふわふわ', true)
+    recognition.end()
+    expect(onPartial).toHaveBeenCalledWith('ふわ')
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('ふわふわ')
+    expect(recognition.stop).toHaveBeenCalledOnce()
+  })
+
+  it('falls back to the latest partial when recognition ends without a final result', async () => {
+    window.SpeechRecognition = FakeRecognition
+    const onFinal = vi.fn()
+    const service = new WebSpeechService({ onPartial: vi.fn(), onFinal, onCancelled: vi.fn(), onError: vi.fn() })
+    await service.start()
+    const recognition = FakeRecognition.latest!
+    recognition.deferEnd = true
+    recognition.result('ふわ', false)
+    service.stop()
+    recognition.result('ふわふ', false)
+    recognition.end()
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('ふわふ')
+  })
+
+  it('uses a partial on timeout, aborts the stopped recognizer, and ignores late results', async () => {
+    vi.useFakeTimers()
+    window.SpeechRecognition = FakeRecognition
+    const onFinal = vi.fn()
+    const service = new WebSpeechService({ onPartial: vi.fn(), onFinal, onCancelled: vi.fn(), onError: vi.fn() })
+    await service.start()
+    const recognition = FakeRecognition.latest!
+    recognition.deferEnd = true
+    recognition.result('ふわ', false)
+    service.stop()
+    vi.advanceTimersByTime(1500)
+    recognition.result('ふわふわ', true)
+    expect(onFinal).toHaveBeenCalledExactlyOnceWith('ふわ')
+    expect(recognition.abort).toHaveBeenCalledOnce()
+  })
+
+  it('returns to idle when automatic stop gets no text or callbacks', async () => {
+    vi.useFakeTimers()
+    window.SpeechRecognition = FakeRecognition
+    const onFinal = vi.fn(), onCancelled = vi.fn()
+    const service = new WebSpeechService({ onPartial: vi.fn(), onFinal, onCancelled, onError: vi.fn() })
+    await service.start()
+    const recognition = FakeRecognition.latest!
+    recognition.deferEnd = true
+    vi.advanceTimersByTime(11_500)
+    expect(onCancelled).toHaveBeenCalledOnce()
+    expect(onFinal).not.toHaveBeenCalled()
+    expect(recognition.abort).toHaveBeenCalledOnce()
+    await service.start()
+    expect(FakeRecognition.latest).not.toBe(recognition)
+    service.abort()
   })
 
   it('automatically stops after ten seconds', async () => {
