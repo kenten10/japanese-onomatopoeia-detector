@@ -138,7 +138,7 @@ dependencies {
     implementation("androidx.room:room-ktx:2.8.5")
     ksp("androidx.room:room-compiler:2.8.5")
 
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     // 形態素解析（読み推定・品詞判定）。Web 版の kuromoji と同じ IPADIC を使う。
     implementation("com.atilika.kuromoji:kuromoji-ipadic:0.9.0")
